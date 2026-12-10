@@ -34,6 +34,7 @@ from app.config.settings import (
     get_embedding,
 )
 from app.config.logger import get_logger
+from app.ui.upload_file_manager import render_upload_file_manager
 from app.vectorstore import get_vectorstore
 from app.rag_pipeline import ingest_document
 
@@ -319,6 +320,7 @@ def render_kb_manager():
         help=f"支持格式：{', '.join(SUPPORTED_EXTENSIONS)}。上传后请到下方「待入库文件选择」导入知识库",
         key=upload_key,
     )
+    render_upload_file_manager()
 
     if uploaded_files:
         if st.button("💾 保存到 uploads 目录", width="stretch", type="primary"):
@@ -346,7 +348,7 @@ def render_kb_manager():
             st.rerun()
 
     # ---------- 2. 已导入文档列表 ----------
-    st.subheader("📚 已导入文档")
+    st.subheader("📚 已导入文档管理")
     if not source_list:
         st.caption("（知识库为空，请先上传并导入文档）")
     else:

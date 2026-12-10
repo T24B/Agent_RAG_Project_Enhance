@@ -59,6 +59,10 @@ def render_chat():
     - 来源类型标识（知识库 / 网络）
     """
     _init_session_state()
+    streamlit.set_page_config(
+        layout="wide",
+        initial_sidebar_state=400
+    )
 
     streamlit.title("📚 个人知识库问答 Agent")
     streamlit.caption(f"🆔 当前会话:`{streamlit.session_state.thread_id}`| 支持多轮追问，知识库无法回答时自动网络搜索")
