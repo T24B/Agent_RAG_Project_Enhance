@@ -59,9 +59,3 @@ class WebLoader(BaseLoader):
     )
 ]
 """
-
-if __name__ == "__main__":
-    tl = WebLoader()
-    documents = tl.load("https://www.163.com")
-    from rich import print as rprint
-    rprint(documents)

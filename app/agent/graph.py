@@ -1,43 +1,3 @@
-"""
-Agent 状态图构建模块
-
-职责：用 LangGraph 的 StateGraph 组装节点和边，编译为可执行的 Agent。
-
-Agent 流程图：
-    用户提问
-       │
-       ▼
-    [retrieve_node] ──检索知识库（hybrid 混合检索）──→ documents
-       │
-       ▼
-    [grade_node] ──LLM 判断检索结果相关性──→ need_search
-       │
-       │ need_search=False         │ need_search=True
-       ▼                           ▼
-    [generate_node]             [search_node]（Tavily 网络搜索）
-       │                           │
-       │                           ▼
-       │                       [generate_node]
-       │                           │
-       └───────────────────────────┤
-                                   ▼
-                                  END
-                             （返回答案 + 来源标注）
-
-多轮记忆机制：
-    通过 MemorySaver + thread_id 实现检查点持久化。
-    每次调用 agent 时传入 configurable={"thread_id": xxx}，
-    LangGraph 会自动保存和恢复状态（包括 chat_history）。
-
-使用方式：
-    from app.agent.graph import build_agent, run_agent
-    # 构建一次，多次调用
-    agent = build_agent()
-    # 单轮调用
-    result = run_agent(agent, "LangChain 是什么？", thread_id="user_001")
-    # 多轮追问（同 thread_id 自动继承上下文）
-    result2 = run_agent(agent, "它的作者是谁？", thread_id="user_001")
-"""
 from typing import Optional
 
 from langgraph.graph import StateGraph, END
@@ -46,6 +6,7 @@ from langgraph.graph.state import CompiledStateGraph
 
 from app.agent.state import AgentState
 from app.agent.nodes import (
+    judge_node,
     retrieve_node,
     grade_node,
     generate_node,
@@ -84,6 +45,14 @@ def decide_to_search(state:AgentState)->str:
     else:
         return "generate"
 
+def decide_to_retrieve_or_search(state:AgentState)->str:
+    route = state.get("route", "retrieve")
+    if route == "direct":
+        return "direct"
+    if route == "search":
+        return "search"
+    return "retrieve"
+
 def build_agent(checkpointer=None)->CompiledStateGraph:
     """
     构建 Agent 状态图并编译
@@ -97,12 +66,21 @@ def build_agent(checkpointer=None)->CompiledStateGraph:
     """
     workflow=StateGraph(state_schema=AgentState)
 
+    workflow.add_node("judge",judge_node)
     workflow.add_node("retrieve", retrieve_node)
     workflow.add_node("grade", grade_node)
     workflow.add_node("generate", generate_node)
     workflow.add_node("search", search_node)
 
-    workflow.set_entry_point("retrieve")
+    workflow.set_entry_point("judge")
+    workflow.add_conditional_edges(
+        "judge",
+        decide_to_retrieve_or_search,
+        {
+            "retrieve":"retrieve",
+            "search":"search",
+            "direct":"generate"
+        })
     workflow.add_edge("retrieve","grade")
     workflow.add_conditional_edges(
         "grade",
@@ -119,7 +97,7 @@ def build_agent(checkpointer=None)->CompiledStateGraph:
         checkpointer = get_memory_saver()
 
     app_graph=workflow.compile(checkpointer=checkpointer)
-    logger.info("Agent 状态图构建并编译完成（4 节点: retrieve/grade/search/generate）")
+    logger.info("Agent 状态图构建并编译完成（5 节点: judge/retrieve/grade/search/generate）")
     return app_graph
 
 def run_agent(
@@ -158,6 +136,7 @@ def run_agent(
         "source_type": "",
         "retrieved_context": "",
         "iteration": 0,
+        "route":""
     }
 
     config={

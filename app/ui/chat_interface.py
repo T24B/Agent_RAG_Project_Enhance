@@ -19,9 +19,11 @@ import time
 import streamlit
 
 from app.agent import run_agent
+from app.agent.memory import get_chat_history
 from app.agent.session_store import save_session
 from app.config import get_logger
-from app.ui.components import render_config_panel, render_source_card
+from app.config.settings import MODEL_OPTIONS, EMBEDDING_OPTIONS, RERANK_OPTIONS
+from app.ui.components import render_config_panel, render_source_card, render_session_panel
 from app.ui.kb_manager import render_kb_manager
 
 logger=get_logger("ui.chat")
@@ -64,18 +66,41 @@ def render_chat():
         initial_sidebar_state=400
     )
 
+    if "llm_provider" not in streamlit.session_state:
+        streamlit.session_state["llm_provider"] = next(iter(MODEL_OPTIONS), "dashscope")
+    if "llm_model" not in streamlit.session_state:
+        _p = streamlit.session_state["llm_provider"]
+        _opts = MODEL_OPTIONS.get(_p, [])
+        streamlit.session_state["llm_model"] = _opts[0] if _opts else ""
+    if "embed_provider" not in streamlit.session_state:
+        streamlit.session_state["embed_provider"]= next(iter(EMBEDDING_OPTIONS), None)
+    if "embed_model" not in streamlit.session_state:
+        _ep=streamlit.session_state["embed_provider"]
+        _eo = EMBEDDING_OPTIONS.get(_ep, []) if _ep else []
+        streamlit.session_state["embed_model"] = _eo[0] if _eo else ""
+    if "rerank_provider" not in streamlit.session_state:
+        streamlit.session_state["rerank_provider"]=next(iter(RERANK_OPTIONS), None)
+    if "rerank_model" not in streamlit.session_state:
+        _rp = streamlit.session_state["rerank_provider"]
+        _ro = RERANK_OPTIONS.get(_rp, []) if _rp else []
+        streamlit.session_state["rerank_model"] = _ro[0] if _ro else ""
+
     streamlit.title("📚 个人知识库问答 Agent")
     streamlit.caption(f"🆔 当前会话:`{streamlit.session_state.thread_id}`| 支持多轮追问，知识库无法回答时自动网络搜索")
 
     with streamlit.sidebar:
         # 用 Tabs 切换
-        tab1, tab2 = streamlit.tabs(["💬 会话管理", "📁 知识库管理"])
+        gear_icon = "\u2699\ufe0f"
+        tab1, tab2,tab3 = streamlit.tabs(["💬 会话管理", "📁 知识库管理",f"{gear_icon} 设置"])
 
         with tab1:
-            render_config_panel()  # 会话管理（模型配置、新建会话、退出）
+            render_session_panel()  # 会话管理（模型配置、新建会话、退出）
 
         with tab2:
             render_kb_manager()  # 知识库管理（不含 with st.sidebar）
+
+        with tab3:
+            render_config_panel()
 
     for message in streamlit.session_state["messages"]:
         with streamlit.chat_message(message["role"]):
@@ -103,7 +128,8 @@ def render_chat():
                 try:
                     agent=_get_agent()
                     from app.agent.graph import build_agent
-                    result=run_agent(agent,question=prompt,thread_id=streamlit.session_state.thread_id)
+                    chat_history=get_chat_history(streamlit.session_state["thread_id"])
+                    result=run_agent(agent,question=prompt,thread_id=streamlit.session_state.thread_id,chat_history=chat_history)
 
                     answer=result.get("answer","(Agent未返回答案)")
                     sources=result.get("sources",[])
@@ -121,6 +147,10 @@ def render_chat():
                         streamlit.caption("🌐 本回答来自网络搜索")
                     elif source_type == "knowledge_base":
                         streamlit.caption("📄 本回答来自知识库")
+                    elif source_type=="direct":
+                        streamlit.caption("来自AI直接回答")
+                    else:
+                        streamlit.caption("🌐 本回答来自知识库与网络搜索 📄 ")
 
                     streamlit.session_state.messages.append({
                         "role": "assistant",

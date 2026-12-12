@@ -1,18 +1,11 @@
-"""
-多轮对话记忆管理模块
+import os
+import json
 
-职责：使用 LangGraph 的 MemorySaver + thread_id 实现多轮对话记忆。
-"""
-
-from langgraph.checkpoint.memory import MemorySaver
-
-
-def get_memory_saver() -> MemorySaver:
-    """
-    返回内存级别的记忆存储器
-
-    Returns:
-        MemorySaver: LangGraph 记忆存储器，用于保存对话状态
-    """
-    # TODO: 返回 MemorySaver 实例
-    return MemorySaver()
+def get_chat_history(thread_id:str)->list:
+    """获取/data/sessions/session_thread_id.json下的messages字段"""
+    history_dir= f"SESSION_DIR/{thread_id}.json"
+    if not os.path.exists(history_dir):
+        return []
+    with open(history_dir,"r",encoding="utf-8") as f:
+        info=json.load(f)
+        return info.get("messages",[])

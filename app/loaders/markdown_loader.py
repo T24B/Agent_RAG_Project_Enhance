@@ -66,9 +66,3 @@ class MarkdownLoader(BaseLoader):
     )
 ]
 """
-
-if __name__=="__main__":
-    md=MarkdownLoader()
-    documents=md.load("./Test/test.md")
-    from rich import print as rprint
-    rprint(documents)

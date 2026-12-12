@@ -24,7 +24,6 @@ from collections import Counter
 from typing import Dict, List, Tuple
 
 import streamlit as st
-from langchain_chroma import Chroma
 from langchain_core.vectorstores import VectorStore
 from streamlit.runtime.uploaded_file_manager import UploadedFile
 
@@ -34,36 +33,14 @@ from app.config.settings import (
     get_embedding,
 )
 from app.config.logger import get_logger
-from app.ui.upload_file_manager import render_upload_file_manager
+from app.ui.upload_file_manager import render_upload_file_manager, _save_upload_file, _delete_uploaded_file, \
+    _list_upload_files
 from app.vectorstore import get_vectorstore
 from app.rag_pipeline import ingest_document
 
 logger=get_logger("kb_manager")
 
 SUPPORTED_EXTENSIONS=["pdf","md","markdown","txt","html","htm"]
-
-#确保./data/uploads存在
-def _ensure_upload_dir():
-    """确保上传目录存在"""
-    if not os.path.exists(KB_UPLOAD_DIR):
-        os.makedirs(KB_UPLOAD_DIR)
-
-#将上传的文件保存到本地返回./data/uploads/1.md   ./data/uploads/2.pdf
-def _save_upload_file(uploaded_file:UploadedFile)->str:
-    """
-    将 Streamlit UploadedFile 保存到本地 uploads 目录
-
-    Args:
-        uploaded_file: streamlit.runtime.uploaded_file_manager.UploadedFile 对象
-
-    Returns:
-        str: 保存后的本地文件路径
-    """
-    _ensure_upload_dir()
-    file_path=os.path.join(KB_UPLOAD_DIR,uploaded_file.name)
-    with open(file_path,"wb") as f:
-        f.write(uploaded_file.getbuffer())
-    return file_path
 
 #返回向量数据库里的统计信息(10,  [  ("1.md",6),  ("2.pdf",4)  ]  )
 #10条chunk,6条是1.md,4条是2.pdf
@@ -105,7 +82,7 @@ def _get_kb_source_names()->set[str]:
         set: source 名称集合
     """
     try:
-        embedding=get_embedding("dashscope")
+        embedding=get_embedding()
         vs=get_vectorstore(embedding=embedding)
         data=vs.get(include=["metadatas"])
         metadatas=data.get("metadatas",[])
@@ -135,7 +112,7 @@ def _delete_document_by_source(source_name:str)->int:
     Returns:
         int: 删除的 chunk 数量
     """
-    embedding=get_embedding("dashscope")
+    embedding=get_embedding()
     vs=get_vectorstore(embedding=embedding)
 
     matched=vs.get(where={"source":source_name},include=[])
@@ -148,44 +125,6 @@ def _delete_document_by_source(source_name:str)->int:
     vs.delete(ids=matched_ids)
     logger.info(f"文档删除成功: {source_name} ({len(matched_ids)} chunks)")
     return len(matched_ids)
-
-#根据文件名删除./data/uploads里的相关文件
-def _delete_uploaded_file(source_name):
-    """删除 uploads 目录中对应的源文件（如果存在）"""
-    file_path=os.path.join(KB_UPLOAD_DIR,source_name)
-    if os.path.exists(file_path):
-        os.remove(file_path)
-        logger.info(f"已删除 uploads 源文件: {source_name}")
-
-#返回./data/uploads下所有文件信息包括name,path,in_kb--》是否在向量数据库里
-def _list_upload_files():
-    """
-    扫描 uploads 目录，返回文件列表及入库状态
-
-    用于「待入库文件选择」UI 渲染（BUG-004-3）
-
-    Returns:
-        List[Dict]: [
-                {"name": "doc.md",
-                "path": "...",
-                "in_kb": True/False
-                }
-            ]
-        按文件名排序
-    """
-    if not os.path.exists(KB_UPLOAD_DIR):
-        return []
-    kb_source_names=_get_kb_source_names()
-    files=[]
-    for fname in sorted(os.listdir(KB_UPLOAD_DIR)):
-        ext=os.path.splitext(fname)[1].lower().lstrip(".")
-        if ext in SUPPORTED_EXTENSIONS:
-            files.append({
-                "name": fname,
-                "path": os.path.join(KB_UPLOAD_DIR, fname),
-                "in_kb":fname in kb_source_names
-            })
-    return files
 
 #将所有选中文档导入向量数据库
 def _import_selected_files(selected_names: List[str], files: List[Dict]) -> Dict:
@@ -320,7 +259,6 @@ def render_kb_manager():
         help=f"支持格式：{', '.join(SUPPORTED_EXTENSIONS)}。上传后请到下方「待入库文件选择」导入知识库",
         key=upload_key,
     )
-    render_upload_file_manager()
 
     if uploaded_files:
         if st.button("💾 保存到 uploads 目录", width="stretch", type="primary"):
@@ -346,6 +284,8 @@ def render_kb_manager():
 
             st.session_state["_upload_counter"] += 1
             st.rerun()
+
+    render_upload_file_manager()
 
     # ---------- 2. 已导入文档列表 ----------
     st.subheader("📚 已导入文档管理")

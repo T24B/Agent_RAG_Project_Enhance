@@ -68,8 +68,3 @@ class PDFLoader(BaseLoader):
         page_content=""
 ]
 """
-if __name__=="__main__":
-    pl=PDFLoader()
-    documents=pl.load("./Test/test.pdf")
-    from rich import print as rprint
-    rprint(documents)

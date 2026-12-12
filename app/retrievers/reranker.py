@@ -18,14 +18,14 @@ API 文档：https://help.aliyun.com/zh/model-studio/developer-reference/text-re
 from http import HTTPStatus
 from typing import Optional,List
 
+import streamlit
 from dashscope.api_entities.dashscope_response import ReRankResponse, ReRankResult
 from langchain_core.documents import Document
-
-from app.config.settings import DASHSCOPE_API_KEY, DASHSCOPE_RERANK_MODEL
+from app.config.settings import DASHSCOPE_API_KEY
 
 
 class Reranker:
-    """重排序器：基于 DashScope qwen3-rerank 云端 API"""
+    """重排序器"""
 
     def __init__(self,
                  model_name:str=None,
@@ -36,7 +36,7 @@ class Reranker:
         初始化重排序器
 
         Args:
-            model_name: DashScope 排序模型名，默认从 settings 读取（qwen3-rerank）
+            model_name: DashScope 排序模型名
             api_key: DashScope API Key，若为 None 则从 settings 读取
             top_n: 重排序后返回的 chunk 数量，默认 3
             instruct: 排序任务指令，默认为问答检索任务
@@ -46,8 +46,9 @@ class Reranker:
         Raises:
             ValueError: 当 API Key 未配置时抛出
         """
-        self.model_name = model_name or DASHSCOPE_RERANK_MODEL
-        self.api_key = api_key or DASHSCOPE_API_KEY
+        self.model_name = model_name or streamlit.session_state["rerank_model"]
+        if streamlit.session_state["rerank_provider"]=="dashscope":
+            self.api_key = api_key or DASHSCOPE_API_KEY
         self.top_n = top_n
         self.instruct = instruct
 

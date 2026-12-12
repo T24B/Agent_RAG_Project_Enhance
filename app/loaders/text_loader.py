@@ -52,13 +52,3 @@ class TextLoaderWrapper(BaseLoader):
             doc.metadata["file_path"] = file_path
 
         return documents
-
-
-"""一个文件一个Document
-和markdown结构一样
-"""
-if __name__=="__main__":
-    tl=TextLoaderWrapper()
-    documents=tl.load("./Test/test.txt")
-    from rich import print as rprint
-    rprint(documents)

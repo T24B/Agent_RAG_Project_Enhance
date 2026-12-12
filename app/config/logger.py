@@ -1,30 +1,9 @@
-"""
-日志配置模块
-
-职责：提供统一的日志记录器，输出到控制台和文件，并自动清理过期日志。
-
-日志级别：
-    - DEBUG:   调试信息（详细流程，如检索结果数量、grade 判断结果）
-    - INFO:    关键操作（上传/删除/导入/Agent 调用）
-    - WARNING: 警告（跳过重名文件、速率限制重试）
-    - ERROR:   错误（导入失败、Agent 调用失败）
-
-日志文件：
-    - 位置：data/logs/app_YYYYMMDD.log
-    - 保留：最近 7 天，超过自动删除（按用户确认 BUG-004-4）
-"""
 import logging
 import os
 import time
 from datetime import datetime
+from app.config.settings import LOG_DIR, LOG_KEEP_DAYS
 
-from app.config.settings import KB_DATA_DIR
-
-# 日志保留天数（超过自动清理）
-LOG_KEEP_DAYS = 7
-
-# 日志目录
-LOG_DIR = os.path.join(KB_DATA_DIR, "logs")
 
 def _clean_old_logs(log_dir:str,keep_days:int=LOG_KEEP_DAYS):
     """

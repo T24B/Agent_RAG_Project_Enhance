@@ -1,22 +1,8 @@
-"""
-Agent 节点定义模块
-
-职责：定义 LangGraph 状态图中的各个节点处理函数。
-
-节点说明：
-    - retrieve_node: 检索知识库（使用阶段2 的 hybrid 混合检索）
-    - grade_node: 评估检索结果相关性，判断是否需要兜底搜索
-    - search_node: 调用 Tavily 网络搜索兜底（标注"来自网络"）
-    - generate_node: 基于检索结果（知识库或网络）生成回答，支持多轮对话上下文
-
-状态流转：
-    retrieve_node → grade_node → [need_search?]
-                                  ├─ True  → search_node → generate_node → END
-                                  └─ False → generate_node → END
-"""
 import time
 from typing import List
+import json
 
+import requests
 from langchain_core.documents import Document
 from langchain_core.messages import HumanMessage, AIMessage
 from langchain_core.output_parsers import StrOutputParser
@@ -24,27 +10,14 @@ from langchain_core.prompts import ChatPromptTemplate
 
 from app.agent.state import AgentState
 from app.config import get_logger
-from app.config.settings import get_llm
+from app.config.prompt import JUDGE_PROMPT, GRADE_SYSTEM_TEMPLATE, GRADE_USER_TEMPLATE, GENERATE_SYSTEM_TEMPLATE, \
+    GENERATE_USER_TEMPLATE, GENERATE_DIRECT_TEMPLATE
+from app.config.settings import get_llm, LLM_MAX_RETRIES, LLM_RETRY_INTERVAL, DEFAULT_COLLECTION, \
+    DEFAULT_RETRIEVE_TOP_K, GRADE_MODE
 from app.rag_pipeline import retrieve_with_strategy, STRATEGY_HYBRID
 from app.tools.search_tool import format_search_results
 
 logger = get_logger("agent.nodes")
-
-# ========================================
-# 默认参数
-# ========================================
-DEFAULT_COLLECTION = "knowledge_base"
-DEFAULT_RETRIEVE_TOP_K = 5
-
-# LLM 调用重试参数（应对 DashScope 速率限制 429）
-LLM_MAX_RETRIES = 4       # 最大重试次数
-LLM_RETRY_INTERVAL = 8    # 每次重试间隔（秒）
-
-# grade_node 评估模式：
-# - "rule": 规则判断（不调用 LLM，根据文档数量判断，默认）
-# - "llm":  LLM 判断（调用 LLM 评估相关性，精度高但消耗 API 配额）
-# 规则判断可避免 DashScope 速率限制问题（详见 BUG-002）
-GRADE_MODE = "rule"
 
 def _invoke_chain_with_retry(chain,inputs:dict,node_name:str="")->str:
     """
@@ -82,45 +55,6 @@ def _invoke_chain_with_retry(chain,inputs:dict,node_name:str="")->str:
                 raise
     raise last_exception
 
-
-
-# ========================================
-# 评估节点的 Prompt（判断检索结果相关性）
-# ========================================
-_GRADE_SYSTEM_TEMPLATE="""你是一个相关性评估助手。请判断以下检索到的文档片段是否足以回答用户的问题。
-
-判断标准：
-- 如果文档片段中包含与问题直接相关的信息，回答 "yes"
-- 如果文档片段与问题无关，或信息不足以回答问题，回答 "no"
-- 只回答 "yes" 或 "no"，不要输出其他内容
-
-用户问题：{question}
-
-检索到的文档片段：
-{documents}
-"""
-_GRADE_USER_TEMPLATE="""请判断上述文档片段是否足以回答用户问题。只回答 "yes" 或 "no"。"""
-
-# ========================================
-# 生成节点的 Prompt（基于上下文生成回答）
-# ========================================
-_GENERATE_SYSTEM_TEMPLATE = """你是一个智能知识库问答助手。请基于以下上下文回答用户问题。
-
-要求：
-1. 如果上下文中包含相关信息，请基于上下文回答，并在回答末尾标注来源
-2. 如果上下文来自网络（标注了 [来自网络]），请在回答中明确说明"以下信息来自网络搜索"
-3. 如果上下文中没有相关信息，请坦诚回答"无法回答该问题"，不要编造
-4. 如果有对话历史，请结合上下文理解用户可能存在的追问意图
-
-对话历史：
-{chat_history}
-
-上下文：
-{context}
-"""
-_GENERATE_USER_TEMPLATE = """问题：{question}"""
-
-
 def _format_documents_for_grade(documents:List[Document])->str:
     """
     将 Document 列表格式化为评估节点所需的文本
@@ -137,9 +71,6 @@ def _format_documents_for_grade(documents:List[Document])->str:
     for i,doc in enumerate(documents,start=1):
         formatted.append(f"[文档{i}]\n{doc.page_content}")
     return "\n\n".join(formatted)
-
-
-
 
 # 规则判断模式的关键词匹配阈值
 # 当问题关键词在文档中的匹配率低于此阈值时，判定为不相关，触发搜索兜底
@@ -283,7 +214,24 @@ def _build_sources_from_web(search_results:str)->List[dict]:
         })
     return sources
 
-
+def judge_node(state:AgentState)->dict:
+    question=state.get("question","")
+    llm=get_llm(temperature=0)
+    prompt=JUDGE_PROMPT.format(question=question)
+    try:
+        resp=llm.invoke(prompt)
+        content=resp.content if hasattr(resp,"content") else str(resp)
+        data=json.loads(content)
+        route=data.get("route","direct")
+    except Exception as e:
+        if "429" in str(e):
+            raise requests.HTTPError("该LLM模型限流请切换其他模型...")
+        logger.warning(f"judge_node 解析失败，降级为 retrieve: {e}")
+        route = "retrieve"
+    if route not in ("direct","retrieve","search"):
+        route="retrieve"
+    logger.info(f"judge_node 路由结果: {route}")
+    return {"route": route}
 
 def retrieve_node(state:AgentState)->dict:
     """
@@ -297,13 +245,14 @@ def retrieve_node(state:AgentState)->dict:
 
     Returns:
         Dict: 状态更新（documents 和 iteration 字段）
+        documents:List[Document]
     """
     question=state["question"]
     iteration=state.get("iteration",0)
     logger.debug("进入retrieve_node")
 
     try:
-        documents=retrieve_with_strategy(
+        documents:List[Document]=retrieve_with_strategy(
             question=question,
             strategy=STRATEGY_HYBRID,
             top_k=DEFAULT_RETRIEVE_TOP_K,
@@ -342,7 +291,7 @@ def grade_node(state:AgentState)->dict:
     """
     logger.debug("进入grade_node")
     question=state["question"]
-    documents=state.get("documents",[])
+    documents:List[Document]=state.get("documents",[])
 
     if GRADE_MODE == "rule":
         score=_keyword_match_score(question,documents)
@@ -359,10 +308,10 @@ def grade_node(state:AgentState)->dict:
     # 构造评估 Prompt
     docs_text=_format_documents_for_grade(documents)
     prompt=ChatPromptTemplate.from_messages([
-        ("system",_GRADE_SYSTEM_TEMPLATE),
-        ("human",_GRADE_USER_TEMPLATE)
+        ("system",GRADE_SYSTEM_TEMPLATE),
+        ("human",GRADE_USER_TEMPLATE)
     ])
-    llm=get_llm("dashscope")
+    llm=get_llm()
     chain=prompt | llm | StrOutputParser()
     grade_result:str=_invoke_chain_with_retry(
         chain,
@@ -425,23 +374,62 @@ def generate_node(state:AgentState)->dict:
     search_results=state.get("search_results",[])
     chat_history=state.get("chat_history",[])
 
-    if search_results:
-        context_text=search_results
-        source_type="web"
-        sources=_build_sources_from_web(search_results)
+    route=state.get("route","")
+    if route=="direct":
+        history_text=_format_chat_history(chat_history)
+        prompt=ChatPromptTemplate.from_messages([
+            ("system",GENERATE_DIRECT_TEMPLATE),
+        ])
+        llm=get_llm()
+        chain=prompt | llm | StrOutputParser()
+        answer=_invoke_chain_with_retry(
+            chain,
+            {"question":question,"chat_history":history_text},
+            node_name="generate_node"
+        )
+        new_messages=[HumanMessage(content=question),AIMessage(content=answer)]
+        return {
+            "answer":answer,
+            "sources":[],
+            "source_type":"direct",
+            "retrieved_context":"",
+            "chat_history":new_messages
+        }
+
+    kb_context=_format_documents_for_context(documents) if documents else ""
+    has_kb=bool(documents) and kb_context.strip() and kb_context!="(无相关上下文)"
+    has_wb=bool(search_results) and str(search_results).strip() and str(search_results)!="(网络搜索未返回结果)"
+    context_parts=[]
+    if has_kb:
+        context_parts.append("【知识库检索结果】\n"+kb_context)
+    if has_wb:
+        context_parts.append("【网络搜索结果】\n"+str(search_results))
+    if context_parts:
+        context_text="\n\n".join(context_parts)
     else:
-        context_text=_format_documents_for_context(documents)
+        context_text="(无相关上下文)"
+
+    sources=[]
+    if has_kb:
+        sources.extend(_build_sources_from_documents(documents))
+    if has_wb:
+        sources.extend(_build_sources_from_web(search_results))
+
+    if has_kb and has_wb:
+        source_type="mixed"
+    elif has_kb:
         source_type="knowledge_base"
-        sources=_build_sources_from_documents(documents)
+    else:
+        source_type="web"
 
     history_text=_format_chat_history(chat_history)
     prompt=ChatPromptTemplate.from_messages([
-        ("system",_GENERATE_SYSTEM_TEMPLATE),
-        ("human",_GENERATE_USER_TEMPLATE)
+        ("system",GENERATE_SYSTEM_TEMPLATE),
+        ("human",GENERATE_USER_TEMPLATE)
     ])
 
     # 调用 LLM 生成回答
-    llm = get_llm("dashscope")
+    llm = get_llm()
     chain = prompt | llm | StrOutputParser()
     answer = _invoke_chain_with_retry(
         chain,
@@ -452,6 +440,20 @@ def generate_node(state:AgentState)->dict:
     # 附加来源标注
     if source_type == "web":
         answer += "\n\n---\n**📎 本回答来自网络搜索，请注意核实信息准确性。**"
+    elif source_type == "mixed":
+        if sources:
+            kb_sources=[s for s in sources if s.get("type")=="knowledge_base"]
+            web_sources=[s for s in sources if s.get("type")=="web"]
+            lines=["\n\n---\n\n**📎 引用来源：**\n"]
+            if kb_sources:
+                lines.append("**知识库：**\n")
+                for src in kb_sources:
+                    lines.append(f"{src['index']}. {src['source']}\n")
+            if web_sources:
+                lines.append("\n**网络：**\n")
+                for src in web_sources:
+                    lines.append(f"{src['index']}. {src.get('url', '')}\n")
+            answer += "\n".join(lines)
     else:
         # 知识库来源：列出引用的文档
         if sources:

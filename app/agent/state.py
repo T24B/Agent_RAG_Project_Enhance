@@ -1,28 +1,3 @@
-"""
-Agent 状态定义模块
-
-职责：定义 LangGraph 状态图中各节点共享的状态结构。
-
-设计说明：
-    AgentState 使用 TypedDict + Annotated 定义，LangGraph 会在节点间传递并合并状态。
-    多轮对话记忆通过两种机制实现：
-    1. chat_history: 用 add_messages reducer 显式累积对话历史（跨轮保留）
-    2. MemorySaver + thread_id: LangGraph 内置的检查点机制，自动持久化整个状态
-
-    关键：chat_history 字段使用 Annotated[List[BaseMessage], add_messages]，
-    这样 LangGraph 在合并状态时会调用 add_messages reducer 追加消息，
-    而不是覆盖。否则每轮返回的 chat_history 会覆盖上一轮的累积结果。
-
-状态流转：
-    用户提问 → retrieve_node(填充 documents)
-              → grade_node(填充 need_search)
-              → [条件分支]
-                ├─ need_search=True → search_node(填充 search_results) → generate_node
-                └─ need_search=False → generate_node
-              → generate_node(填充 answer, sources, chat_history)
-              → END
-"""
-
 from typing import List,Optional,Annotated,TypedDict
 
 from langchain_core.documents import Document
@@ -66,3 +41,4 @@ class AgentState(TypedDict):
     source_type:str
     retrieved_context:str
     iteration:int
+    route:str

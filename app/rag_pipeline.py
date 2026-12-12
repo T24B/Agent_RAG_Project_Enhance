@@ -25,8 +25,8 @@ from langchain_core.output_parsers import StrOutputParser
 from langchain_core.prompts import ChatPromptTemplate
 from langchain_core.vectorstores import VectorStore
 
-from app.config.settings import get_llm
-from app.embeddings import get_embedding
+from app.config.prompt import SYSTEM_TEMPLATE
+from app.config.settings import get_llm, get_embedding
 from app.loaders import load_document
 from app.retrievers import VectorRetriever, HybridRetriever, Reranker
 from app.splitters import split_markdown, split_text
@@ -46,12 +46,7 @@ VALID_STRATEGIES = [STRATEGY_VECTOR, STRATEGY_HYBRID, STRATEGY_RERANK, STRATEGY_
 # 问答 Prompt 模板
 # ========================================
 # 系统提示：约束 LLM 只基于检索到的上下文回答，避免幻觉
-_SYSTEM_TEMPLATE = """你是一个知识库问答助手。请仅基于以下检索到的上下文回答用户问题。
-如果上下文中没有相关信息，请坦诚回答"根据知识库内容，无法回答该问题"，不要编造。
 
-上下文：
-{context}
-"""
 
 _USER_TEMPLATE = """问题：{question}"""
 
@@ -140,16 +135,12 @@ def get_all_documents_from_vectorstore(vectorstore:VectorStore) -> List[Document
         docs.append(Document(page_content=content, metadata=metadata or {}))
     return docs
 
-
-
-
 # ========================================
 # 对外接口：文档入库
 # ========================================
 
 def ingest_document(
         file_path:str,
-        embedding_provider:str="dashscope",
         chunk_size:int=500,
         chunk_overlap:int=50,
         collection_name:str="knowledge_base"
@@ -159,7 +150,6 @@ def ingest_document(
 
     Args:
         file_path: 文件路径或 URL
-        embedding_provider: Embedding 提供方，默认 "dashscope"
         chunk_size: 切分 chunk 大小
         chunk_overlap: 切分重叠字符数
         collection_name: Chroma 集合名
@@ -186,15 +176,11 @@ def ingest_document(
     else:
         chunks = split_text(documents, chunk_size=chunk_size, chunk_overlap=chunk_overlap)
 
-    from rich import print as rprint
-    print("chunks:")
-    rprint(chunks)
-
     if not chunks:
         raise ValueError(f"文档切分结果为空: {file_path}")
 
     # 3. 获取 Embedding 实例
-    embedding = get_embedding(embedding_provider)
+    embedding = get_embedding()
 
     # 4. 写入向量库（init_vectorstore 会自动计算 embedding 并持久化）
     init_vectorstore(
@@ -216,7 +202,6 @@ def retrieve_with_strategy(
     strategy: str = STRATEGY_VECTOR,
     top_k: int = 5,
     rerank_top_n: int = 3,
-    embedding_provider: str = "dashscope",
     collection_name: str = "knowledge_base",
     weights: Optional[List[float]] = None,
 ) -> List[Document]:
@@ -232,7 +217,6 @@ def retrieve_with_strategy(
             - "full": 混合检索 + 重排序
         top_k: 初始检索返回的 chunk 数量
         rerank_top_n: 重排序后保留的 chunk 数量（仅 rerank/full 策略生效）
-        embedding_provider: Embedding 提供方
         collection_name: Chroma 集合名
         weights: 混合检索权重 [向量权重, BM25权重]，默认 [0.5, 0.5]
 
@@ -246,7 +230,7 @@ def retrieve_with_strategy(
         raise ValueError(f"不支持的检索策略：{strategy},支持的策略：{VALID_STRATEGIES}")
 
     # 1. 获取 Embedding 和向量库实例
-    embedding = get_embedding(embedding_provider)
+    embedding = get_embedding()
     vectorstore = get_vectorstore(
         embedding=embedding,
         collection_name=collection_name,
@@ -305,8 +289,6 @@ def retrieve_with_strategy(
 def answer_question(
     question: str,
     top_k: int = 5,
-    embedding_provider: str = "dashscope",
-    llm_provider: str = "dashscope",
     collection_name: str = "knowledge_base",
     include_sources: bool = True,
 ) -> str:
@@ -316,8 +298,6 @@ def answer_question(
     Args:
         question: 用户提问
         top_k: 检索返回的 chunk 数量
-        embedding_provider: Embedding 提供方
-        llm_provider: LLM 提供方
         collection_name: Chroma 集合名
         include_sources: 是否在答案末尾附加来源引用
 
@@ -328,7 +308,7 @@ def answer_question(
         ValueError: 当配置缺失时抛出
     """
     # 1. 获取 Embedding 和向量库实例（连接已有数据）
-    embedding = get_embedding(embedding_provider)
+    embedding = get_embedding()
     vectorstore = get_vectorstore(
         embedding=embedding,
         collection_name=collection_name,
@@ -344,12 +324,12 @@ def answer_question(
     # 3. 构造 Prompt
     context_text = _format_context(documents)
     prompt = ChatPromptTemplate.from_messages([
-        ("system", _SYSTEM_TEMPLATE),
+        ("system", SYSTEM_TEMPLATE),
         ("human", _USER_TEMPLATE),
     ])
 
     # 4. LCEL 链：prompt | llm | 输出解析
-    llm = get_llm(llm_provider)
+    llm = get_llm()
     chain = prompt | llm | StrOutputParser()
 
     # 5. 调用 LLM 生成答案
@@ -369,8 +349,6 @@ def answer_question_advanced(
     strategy: str = STRATEGY_VECTOR,
     top_k: int = 5,
     rerank_top_n: int = 3,
-    embedding_provider: str = "dashscope",
-    llm_provider: str = "dashscope",
     collection_name: str = "knowledge_base",
     include_sources: bool = True,
     weights: Optional[List[float]] = None,
@@ -387,8 +365,6 @@ def answer_question_advanced(
             - "full": 混合检索 + 重排序
         top_k: 初始检索返回的 chunk 数量
         rerank_top_n: 重排序后保留的 chunk 数量（仅 rerank/full 生效）
-        embedding_provider: Embedding 提供方
-        llm_provider: LLM 提供方
         collection_name: Chroma 集合名
         include_sources: 是否在答案末尾附加来源引用
         weights: 混合检索权重，默认 [0.5, 0.5]
@@ -405,7 +381,6 @@ def answer_question_advanced(
         strategy=strategy,
         top_k=top_k,
         rerank_top_n=rerank_top_n,
-        embedding_provider=embedding_provider,
         collection_name=collection_name,
         weights=weights,
     )
@@ -416,12 +391,12 @@ def answer_question_advanced(
     # 2. 构造 Prompt
     context_text = _format_context(documents)
     prompt = ChatPromptTemplate.from_messages([
-        ("system", _SYSTEM_TEMPLATE),
+        ("system", SYSTEM_TEMPLATE),
         ("human", _USER_TEMPLATE),
     ])
 
     # 3. LCEL 链：prompt | llm | 输出解析
-    llm = get_llm(llm_provider)
+    llm = get_llm()
     chain = prompt | llm | StrOutputParser()
 
     # 4. 调用 LLM 生成答案
