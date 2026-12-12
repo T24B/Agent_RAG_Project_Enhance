@@ -1,233 +1,18 @@
 """
 知识库管理界面模块
-
-职责：渲染 Streamlit 侧边栏，提供知识库管理功能。
-
-功能：
-    - 文件上传（仅保存到 uploads 目录，不自动入库）
-    - 已导入文档列表（从向量库元数据读取，按文件名聚合统计 chunk 数）
-    - 待入库文件选择（默认全选未入库文件，重名跳过）
-    - 删除指定文档（按 source 元数据查询 IDs 后删除）
-    - 重建索引（清空 collection 后重新入库所有上传文件）
-    - 知识库统计信息展示
-
-Bug 修复历史：
-    - BUG-004-1: 删除失败（Collection.delete 不支持 filter 参数，改为先查 ids 再删）
-    - BUG-004-2: 导入后界面不刷新（动态 key 重置 file_uploader）
-    - BUG-004-3: 新增选择性导入功能（默认全选未入库，重名跳过）
-    - BUG-004-4: 接入统一 logger
 """
 
-import os
-import shutil
-from collections import Counter
-from typing import Dict, List, Tuple
-
+from typing import List
 import streamlit as st
-from langchain_core.vectorstores import VectorStore
 from streamlit.runtime.uploaded_file_manager import UploadedFile
-
-from app.config.settings import (
-    KB_UPLOAD_DIR,
-    KB_VECTOR_DIR,
-    get_embedding,
-)
 from app.config.logger import get_logger
-from app.ui.upload_file_manager import render_upload_file_manager, _save_upload_file, _delete_uploaded_file, \
-    _list_upload_files
-from app.vectorstore import get_vectorstore
-from app.rag_pipeline import ingest_document
+from app.services.kb_catalog import get_kb_stats
+from app.services.kb_service import SUPPORTED_EXTENSIONS, delete_document_by_source, \
+    import_selected_files, rebuild_index
+from app.services.upload_service import save_upload_file, delete_uploaded_file, list_upload_files
+from app.ui.upload_file_manager import render_upload_file_manager
 
-logger=get_logger("kb_manager")
-
-SUPPORTED_EXTENSIONS=["pdf","md","markdown","txt","html","htm"]
-
-#返回向量数据库里的统计信息(10,  [  ("1.md",6),  ("2.pdf",4)  ]  )
-#10条chunk,6条是1.md,4条是2.pdf
-def _get_kb_stats()->Tuple[int,List[Tuple[str,int]]]:
-    """
-    从向量库读取统计信息：总 chunk 数 + 按文件名分组的 chunk 数列表
-
-    Returns:
-        Tuple[int, List[Tuple[str, int]]]:
-            - 总 chunk 数
-            - [(文件名, chunk 数), ...] 按文件名排序
-    """
-    try:
-        embedding=get_embedding()
-        vs:VectorStore=get_vectorstore(embedding=embedding)
-
-        data=vs.get(include=["metadatas"])
-        metadatas=data.get("metadatas",[])
-
-        source_counter=Counter()
-        for meta in metadatas:
-            if meta:
-                source=meta.get("source","未知来源")
-                source_counter[source]+=1
-        sorted_sources=sorted(source_counter.items(),key=lambda x:x[0])
-        return len(metadatas),sorted_sources
-    except Exception as e:
-        logger.error(f"读取知识库统计失败：{e}")
-        return 0,[]
-
-#返回向量数据库中所有的文件名称集合["1.md","2.pdf"]
-def _get_kb_source_names()->set[str]:
-    """
-    获取向量库中所有已入库文档的文件名称名称集合
-
-    用于判断 uploads 目录中的文件是否已入库（重名跳过逻辑）
-
-    Returns:
-        set: source 名称集合
-    """
-    try:
-        embedding=get_embedding()
-        vs=get_vectorstore(embedding=embedding)
-        data=vs.get(include=["metadatas"])
-        metadatas=data.get("metadatas",[])
-        names=set()
-        for meta in metadatas:
-            if meta:
-                names.add(meta.get("source",""))
-        return names
-    except Exception as e:
-        logger.error(f"获取已入库source列表失败：{e}")
-        return set()
-
-#根据文件名删除向量数据库里所有的相关chunk
-def _delete_document_by_source(source_name:str)->int:
-    """
-    按 source 元数据删除指定文档的所有 chunk
-
-    修复 BUG-004-1：
-        原代码 vs.delete(filter={"source": source_name}) 报错
-        "Collection.delete() got an unexpected keyword argument 'filter'"
-        原因：langchain_chroma.Chroma.delete() 只支持 ids 参数，不支持 filter
-        方案：先用 where 查询匹配的 IDs，再用 ids 参数删除
-
-    Args:
-        source_name: 文件名（source 字段值）
-
-    Returns:
-        int: 删除的 chunk 数量
-    """
-    embedding=get_embedding()
-    vs=get_vectorstore(embedding=embedding)
-
-    matched=vs.get(where={"source":source_name},include=[])
-    matched_ids=matched.get("ids",[])
-
-    if not matched_ids:
-        logger.warning(f"删除文档时未找到匹配记录: {source_name}")
-        return 0
-
-    vs.delete(ids=matched_ids)
-    logger.info(f"文档删除成功: {source_name} ({len(matched_ids)} chunks)")
-    return len(matched_ids)
-
-#将所有选中文档导入向量数据库
-def _import_selected_files(selected_names: List[str], files: List[Dict]) -> Dict:
-    """
-    导入选中的文件到知识库（重名跳过）
-
-    实现 BUG-004-3：
-        - 对已存在于向量库中的文件（in_kb=True），直接跳过不更新
-        - 对未入库的文件，执行加载 → 切分 → 向量化 → 写入
-
-    Args:
-        selected_names: 用户选中的文件名列表
-        files: _list_upload_files() 返回的文件信息列表
-
-    Returns:
-        Dict: {
-            "imported": [(name, chunks), ...],  # 成功导入
-            "skipped": [name, ...],              # 重名跳过
-            "failed": [(name, err), ...]         # 导入失败
-        }
-    """
-    name_to_path = {f["name"]: f["path"] for f in files}
-    name_to_in_kb = {f["name"]: f["in_kb"] for f in files}
-
-    result = {"imported": [], "skipped": [], "failed": []}
-
-    for name in selected_names:
-        # 重名文件跳过（不更新）
-        if name_to_in_kb.get(name, False):
-            result["skipped"].append(name)
-            logger.warning(f"跳过重名文件（已入库）: {name}")
-            continue
-
-        try:
-            chunks, file_name = ingest_document(name_to_path[name])
-            result["imported"].append((file_name, chunks))
-            # 入库后更新 in_kb 状态（避免同批次重复入库）
-            name_to_in_kb[name] = True
-            logger.info(f"文档导入成功: {file_name} ({chunks} chunks)")
-        except Exception as e:
-            result["failed"].append((name, str(e)))
-            logger.error(f"文档导入失败 {name}: {e}")
-
-    return result
-
-def _rebuild_index():
-    """
-    重建索引：删除当前 collection 中的所有文档，然后从 uploads 目录重新入库
-
-    Note:
-        重建策略：
-        1. 删除 vector_db 目录下的 Chroma 数据文件
-        2. 重新从 uploads 目录加载所有文件入库
-        若 uploads 目录为空，仅清空知识库
-    """
-    logger.info("开始重建索引...")
-
-    # 1. 通过 Chroma 客户端删除 collection（确保内存+磁盘一致）
-    try:
-        embedding = get_embedding()
-        vs = get_vectorstore(embedding=embedding)
-        client = getattr(vs, "_client", None)
-        if client is not None:
-            try:
-                client.delete_collection("knowledge_base")
-                logger.info("已删除 collection: knowledge_base")
-            except Exception:
-                pass  # collection 不存在时忽略
-        del vs
-    except Exception as e:
-        logger.warning(f"删除 collection 时出现异常（可忽略）: {e}")
-
-    # 2. 兜底：删除持久化目录（避免 WAL/SHM 残留）
-    if os.path.exists(KB_VECTOR_DIR):
-        shutil.rmtree(KB_VECTOR_DIR, ignore_errors=True)
-        os.makedirs(KB_VECTOR_DIR, exist_ok=True)
-        logger.info("已清空向量库持久化目录")
-
-    # 3. 从 uploads 目录重新入库
-    if not os.path.exists(KB_UPLOAD_DIR):
-        logger.warning("uploads 目录不存在，重建后知识库为空")
-        return 0, 0
-
-    uploaded_files = []
-    for fname in os.listdir(KB_UPLOAD_DIR):
-        ext = os.path.splitext(fname)[1].lower().lstrip(".")
-        if ext in SUPPORTED_EXTENSIONS:
-            uploaded_files.append(os.path.join(KB_UPLOAD_DIR, fname))
-
-    total_chunks = 0
-    success_count = 0
-    for file_path in uploaded_files:
-        try:
-            chunks, _ = ingest_document(file_path)
-            total_chunks += chunks
-            success_count += 1
-            logger.info(f"重建入库成功: {os.path.basename(file_path)} ({chunks} chunks)")
-        except Exception as e:
-            logger.error(f"重建入库失败 {file_path}: {e}")
-
-    logger.info(f"重建索引完成: 成功 {success_count} 个文件, 共 {total_chunks} chunks")
-    return success_count, total_chunks
-
+logger=get_logger("ui.kb_manager")
 
 def render_kb_manager():
     """
@@ -242,7 +27,7 @@ def render_kb_manager():
     st.header("📁 知识库管理")
 
     # ---------- 知识库统计 ----------
-    total_chunks,source_list=_get_kb_stats()
+    total_chunks,source_list=get_kb_stats()
     doc_count=len(source_list)
     st.caption(f"📊 当前知识库：{doc_count}个文档，共{total_chunks}个chunk")
 
@@ -267,7 +52,7 @@ def render_kb_manager():
             fail_files=[]
             for i,uploaded_file in enumerate(uploaded_files):
                 try:
-                    file_path=_save_upload_file(uploaded_file)
+                    file_path=save_upload_file(uploaded_file)
                     success_files.append(uploaded_file.name)
                     logger.info(f"文件保存成功：{uploaded_file.name}")
                 except Exception as e:
@@ -300,8 +85,8 @@ def render_kb_manager():
             with col2:
                 if st.button("🗑️",key=f"del_{source_name}",help=f"删除{source_name}"):
                     try:
-                        deleted=_delete_document_by_source(source_name)
-                        _delete_uploaded_file(source_name)
+                        deleted=delete_document_by_source(source_name)
+                        delete_uploaded_file(source_name)
                         st.success(f"已删除 {source_name}（{deleted} chunks）")
                         st.rerun()
                     except Exception as e:
@@ -312,7 +97,7 @@ def render_kb_manager():
     st.markdown("---")
     st.subheader("📋 待入库文件选择")
 
-    upload_files = _list_upload_files()   #uploads目录下的所有文件信息
+    upload_files = list_upload_files()   #uploads目录下的所有文件信息
 
     if not upload_files:
         st.caption("（uploads 目录为空，请先上传文件）")
@@ -372,7 +157,7 @@ def render_kb_manager():
         if selected_names:
             if st.button("🚀 导入选中文件到知识库", width="stretch", type="primary"):
                 progress = st.progress(0, text="开始导入...")
-                result = _import_selected_files(selected_names, upload_files)
+                result = import_selected_files(selected_names, upload_files)
 
                 # 更新进度条到 100%
                 progress.progress(1.0, text="导入完成")
@@ -415,7 +200,7 @@ def render_kb_manager():
             if st.button("确认重建", type="primary", width="stretch"):
                 with st.spinner("正在重建索引..."):
                     try:
-                        success_count, total_chunks_new = _rebuild_index()
+                        success_count, total_chunks_new = rebuild_index()
                         st.success(
                             f"重建完成：成功入库 {success_count} 个文件，"
                             f"共 {total_chunks_new} chunks"

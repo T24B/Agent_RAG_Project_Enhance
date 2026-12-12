@@ -67,6 +67,7 @@ DEFAULT_TOP_K: int = 5           # 向量检索返回的 chunk 数量
 DEFAULT_CHUNK_SIZE: int = 500    # 文本切分 chunk 大小
 DEFAULT_CHUNK_OVERLAP: int = 50  # 文本切分重叠字符数
 
+GRADE_OPTIONS=["llm","rule"]
 GRADE_MODE = "llm"
 DEFAULT_COLLECTION = "knowledge_base"
 DEFAULT_RETRIEVE_TOP_K = 5

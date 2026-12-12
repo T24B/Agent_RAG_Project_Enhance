@@ -42,3 +42,5 @@ class AgentState(TypedDict):
     retrieved_context:str
     iteration:int
     route:str
+    list_result:Optional[str]
+    grade_reason:str

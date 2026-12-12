@@ -1,25 +1,23 @@
 import time
 from typing import List
-import json
-
-import requests
 from langchain_core.documents import Document
 from langchain_core.messages import HumanMessage, AIMessage
 from langchain_core.output_parsers import StrOutputParser
 from langchain_core.prompts import ChatPromptTemplate
 
+from app.agent.schemas import GradeDecision
 from app.agent.state import AgentState
 from app.config import get_logger
-from app.config.prompt import JUDGE_PROMPT, GRADE_SYSTEM_TEMPLATE, GRADE_USER_TEMPLATE, GENERATE_SYSTEM_TEMPLATE, \
+from app.config.prompt import  GRADE_SYSTEM_TEMPLATE, GRADE_USER_TEMPLATE, GENERATE_SYSTEM_TEMPLATE, \
     GENERATE_USER_TEMPLATE, GENERATE_DIRECT_TEMPLATE
-from app.config.settings import get_llm, LLM_MAX_RETRIES, LLM_RETRY_INTERVAL, DEFAULT_COLLECTION, \
-    DEFAULT_RETRIEVE_TOP_K, GRADE_MODE
-from app.rag_pipeline import retrieve_with_strategy, STRATEGY_HYBRID
-from app.tools.search_tool import format_search_results
+from app.config.settings import get_llm, LLM_MAX_RETRIES, LLM_RETRY_INTERVAL,  GRADE_MODE
+from app.services.router import decide_route
+from app.tools import list_knowledge_base_files, list_stats, search_knowledge_base_with_strategy
+from app.tools.search_tool import search_web_text
 
 logger = get_logger("agent.nodes")
 
-def _invoke_chain_with_retry(chain,inputs:dict,node_name:str="")->str:
+def _invoke_chain_with_retry(chain,inputs:dict,node_name:str=""):
     """
     带重试的 LLM 调用包装函数
 
@@ -67,10 +65,7 @@ def _format_documents_for_grade(documents:List[Document])->str:
     """
     if not documents:
         return "(未检索到任何文档)"
-    formatted=[]
-    for i,doc in enumerate(documents,start=1):
-        formatted.append(f"[文档{i}]\n{doc.page_content}")
-    return "\n\n".join(formatted)
+    return "\n\n".join(f"[文档{i}]\n{doc.page_content}" for i, doc in enumerate(documents, start=1))
 
 # 规则判断模式的关键词匹配阈值
 # 当问题关键词在文档中的匹配率低于此阈值时，判定为不相关，触发搜索兜底
@@ -190,7 +185,6 @@ def _build_sources_from_documents(documents:List[Document])->List[dict]:
         src["index"] = i
     return sources
 
-
 def _build_sources_from_web(search_results:str)->List[dict]:
     """
     从网络搜索结果文本解析来源信息
@@ -215,80 +209,41 @@ def _build_sources_from_web(search_results:str)->List[dict]:
     return sources
 
 def judge_node(state:AgentState)->dict:
+    """路由节点"""
     question=state.get("question","")
-    llm=get_llm(temperature=0)
-    prompt=JUDGE_PROMPT.format(question=question)
-    try:
-        resp=llm.invoke(prompt)
-        content=resp.content if hasattr(resp,"content") else str(resp)
-        data=json.loads(content)
-        route=data.get("route","direct")
-    except Exception as e:
-        if "429" in str(e):
-            raise requests.HTTPError("该LLM模型限流请切换其他模型...")
-        logger.warning(f"judge_node 解析失败，降级为 retrieve: {e}")
-        route = "retrieve"
-    if route not in ("direct","retrieve","search"):
-        route="retrieve"
-    logger.info(f"judge_node 路由结果: {route}")
+    route=decide_route(question,chat_history=state.get("chat_history",[]))
+    logger.info(f"judge_node路由结果：{route}")
     return {"route": route}
 
+def list_node(state:AgentState)->dict:
+    logger.debug("进入list_node")
+    question=state.get("question","")
+    answer=list_knowledge_base_files.invoke({})
+    sources=[
+        {"index":i,"source":f.name,"type":"knowledge_base"}
+        for i,f in enumerate(list_stats.invoke({}),start=1)
+    ]
+    return {
+        "answer":answer,
+        "sources":sources,
+        "source_type":"knowledge_base",
+        "retrieved_context":answer,
+        "list_result":answer,
+        "chat_history":[HumanMessage(content=question), AIMessage(content=answer)]
+    }
+
 def retrieve_node(state:AgentState)->dict:
-    """
-    检索节点：从知识库检索相关文档
-
-    使用阶段2 的混合检索策略（向量 + BM25 融合），兼顾语义匹配和关键词匹配。
-    如果知识库为空或检索失败，返回空文档列表（由 grade_node 触发搜索兜底）。
-
-    Args:
-        state: 当前 Agent 状态
-
-    Returns:
-        Dict: 状态更新（documents 和 iteration 字段）
-        documents:List[Document]
-    """
+    """检索节点：从知识库检索相关文档"""
     question=state["question"]
-    iteration=state.get("iteration",0)
     logger.debug("进入retrieve_node")
-
-    try:
-        documents:List[Document]=retrieve_with_strategy(
-            question=question,
-            strategy=STRATEGY_HYBRID,
-            top_k=DEFAULT_RETRIEVE_TOP_K,
-            collection_name=DEFAULT_COLLECTION
-        )
-    except (ValueError, Exception) as e:
-        logger.warning(f"知识库检索失败，将触发搜索兜底：{type(e).__name__}:{e}")
-        documents=[]
-
+    documents=search_knowledge_base_with_strategy.invoke({"query":question})
     return {
         "documents":documents,
-        "iteration":iteration+1
+        "iteration":state.get("iteration",0)+1,
     }
 
 def grade_node(state:AgentState)->dict:
-    """
-    评估节点：判断检索结果是否足以回答问题
-
-    支持两种评估模式（通过 GRADE_MODE 配置）：
-    - "rule"（默认）: 规则判断，不调用 LLM
-      - 文档数量 = 0 → need_search=True（触发搜索兜底）
-      - 文档数量 > 0 → need_search=False（用知识库回答）
-      优点：不消耗 API 配额，避免速率限制
-      缺点：精度不如 LLM 判断
-    - "llm": LLM 判断，调用 LLM 评估相关性
-      - "yes" → need_search=False（知识库足够回答）
-      - "no"  → need_search=True（需要网络搜索兜底）
-      优点：精度高
-      缺点：消耗 API 配额，可能触发速率限制
-
-    Args:
-        state: 当前 Agent 状态
-
-    Returns:
-        Dict: 状态更新（need_search 字段）
-    """
+    """评估节点：判断检索结果是否足以回答问题"""
     logger.debug("进入grade_node")
     question=state["question"]
     documents:List[Document]=state.get("documents",[])
@@ -298,34 +253,35 @@ def grade_node(state:AgentState)->dict:
         print("score:",score)
         if score<KEYWORD_MATCH_THRESHOLD:
             logger.info(f"grade_node规则判断：关键词匹配率{score:.2f}<{KEYWORD_MATCH_THRESHOLD},判定为不相关，触发兜底搜索")
+            return {
+                "need_search":True,
+                "grade_reason":f"rule score={score:.2f}",
+            }
         else:
             logger.debug(f"grade_node 规则判断：关键词匹配率 {score:.2f} >= {KEYWORD_MATCH_THRESHOLD},判定为相关，不触发搜索兜底")
             return {
-                "need_search":False
+                "need_search":False,
+                "grade_reason":f"rule score={score:.2f}"
             }
 
     # LLM 判断模式：调用 LLM 评估相关性
     # 构造评估 Prompt
-    docs_text=_format_documents_for_grade(documents)
     prompt=ChatPromptTemplate.from_messages([
         ("system",GRADE_SYSTEM_TEMPLATE),
         ("human",GRADE_USER_TEMPLATE)
     ])
     llm=get_llm()
-    chain=prompt | llm | StrOutputParser()
-    grade_result:str=_invoke_chain_with_retry(
-        chain,
-        {
-            "question":question,
-            "documents":docs_text,
-        },
+    structured_chain=prompt | llm.with_structured_output(GradeDecision,method="function_calling")
+    decision:GradeDecision=_invoke_chain_with_retry(
+        structured_chain,
+        {"question":question,"documents":_format_documents_for_grade(documents)},
         node_name="grade_node"
-    )#yes or no
-    grade_lower=grade_result.strip().lower()
-    nees_search=not grade_lower.startswith("yes")
+    )
+    logger.info(f"grade_node:sufficient={decision.sufficient}({decision.reason})")
 
     return {
-        "need_search":nees_search
+        "need_search":not decision.sufficient,
+        "grade_reason":decision.reason
     }
 
 def search_node(state:AgentState)->dict:
@@ -342,10 +298,8 @@ def search_node(state:AgentState)->dict:
         Dict: 状态更新（search_results 和 source_type 字段）
     """
     logger.debug("进入search_node")
-    question=state["question"]
-    search_results:str=format_search_results(question,max_results=3)
     return {
-        "search_results":search_results,
+        "search_results":search_web_text.invoke({"query":state["question"]}),
         "source_type":"web"
     }
 
@@ -374,9 +328,9 @@ def generate_node(state:AgentState)->dict:
     search_results=state.get("search_results",[])
     chat_history=state.get("chat_history",[])
 
-    route=state.get("route","")
-    if route=="direct":
-        history_text=_format_chat_history(chat_history)
+    history_text=_format_chat_history(chat_history)
+
+    if state.get("route","")=="direct":
         prompt=ChatPromptTemplate.from_messages([
             ("system",GENERATE_DIRECT_TEMPLATE),
         ])
@@ -387,13 +341,12 @@ def generate_node(state:AgentState)->dict:
             {"question":question,"chat_history":history_text},
             node_name="generate_node"
         )
-        new_messages=[HumanMessage(content=question),AIMessage(content=answer)]
         return {
             "answer":answer,
             "sources":[],
             "source_type":"direct",
             "retrieved_context":"",
-            "chat_history":new_messages
+            "chat_history":[HumanMessage(content=question),AIMessage(content=answer)]
         }
 
     kb_context=_format_documents_for_context(documents) if documents else ""
@@ -464,16 +417,10 @@ def generate_node(state:AgentState)->dict:
                     line += f" [rerank={src['rerank_score']:.4f}]"
                 source_lines.append(line)
             answer += "\n".join(source_lines)
-
-    # 更新对话历史：只返回本轮新增的消息（HumanMessage + AIMessage）
-    # 由于 chat_history 字段使用了 add_messages reducer，
-    # LangGraph 会自动将这些消息追加到已有的 chat_history 中，实现跨轮累积
-    new_messages = [HumanMessage(content=question), AIMessage(content=answer)]
-
     return {
         "answer": answer,
         "sources": sources,
         "source_type": source_type,
         "retrieved_context": context_text,
-        "chat_history": new_messages,
+        "chat_history": [HumanMessage(content=question), AIMessage(content=answer)]
     }

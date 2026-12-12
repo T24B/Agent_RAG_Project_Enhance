@@ -15,18 +15,16 @@
     - 新建会话：通过更换 thread_id + 清空 messages 实现
 """
 import time
-
 import streamlit
-
 from app.agent import run_agent
 from app.agent.memory import get_chat_history
 from app.agent.session_store import save_session
 from app.config import get_logger
-from app.config.settings import MODEL_OPTIONS, EMBEDDING_OPTIONS, RERANK_OPTIONS
+from app.config.settings import MODEL_OPTIONS, EMBEDDING_OPTIONS, RERANK_OPTIONS, GRADE_MODE
 from app.ui.components import render_config_panel, render_source_card, render_session_panel
 from app.ui.kb_manager import render_kb_manager
 
-logger=get_logger("ui.chat")
+logger=get_logger("ui.chat_interface")
 
 def _init_session_state():
     """初始化 session_state 中的会话相关字段"""
@@ -34,6 +32,26 @@ def _init_session_state():
         streamlit.session_state["messages"] = []
     if "thread_id" not in streamlit.session_state:
         streamlit.session_state["thread_id"] = f"session_{int(time.time())}"
+    if "llm_provider" not in streamlit.session_state:
+        streamlit.session_state["llm_provider"] = next(iter(MODEL_OPTIONS), "dashscope")
+    if "llm_model" not in streamlit.session_state:
+        _p = streamlit.session_state["llm_provider"]
+        _opts = MODEL_OPTIONS.get(_p, [])
+        streamlit.session_state["llm_model"] = _opts[0] if _opts else ""
+    if "embed_provider" not in streamlit.session_state:
+        streamlit.session_state["embed_provider"] = next(iter(EMBEDDING_OPTIONS), None)
+    if "embed_model" not in streamlit.session_state:
+        _ep = streamlit.session_state["embed_provider"]
+        _eo = EMBEDDING_OPTIONS.get(_ep, []) if _ep else []
+        streamlit.session_state["embed_model"] = _eo[0] if _eo else ""
+    if "rerank_provider" not in streamlit.session_state:
+        streamlit.session_state["rerank_provider"] = next(iter(RERANK_OPTIONS), None)
+    if "rerank_model" not in streamlit.session_state:
+        _rp = streamlit.session_state["rerank_provider"]
+        _ro = RERANK_OPTIONS.get(_rp, []) if _rp else []
+        streamlit.session_state["rerank_model"] = _ro[0] if _ro else ""
+    if "grade_mode" not in streamlit.session_state:
+        streamlit.session_state["grade_mode"] = GRADE_MODE
 
 @streamlit.cache_resource(show_spinner="🔄 正在初始化 Agent...")
 def _get_agent():
@@ -65,26 +83,6 @@ def render_chat():
         layout="wide",
         initial_sidebar_state=400
     )
-
-    if "llm_provider" not in streamlit.session_state:
-        streamlit.session_state["llm_provider"] = next(iter(MODEL_OPTIONS), "dashscope")
-    if "llm_model" not in streamlit.session_state:
-        _p = streamlit.session_state["llm_provider"]
-        _opts = MODEL_OPTIONS.get(_p, [])
-        streamlit.session_state["llm_model"] = _opts[0] if _opts else ""
-    if "embed_provider" not in streamlit.session_state:
-        streamlit.session_state["embed_provider"]= next(iter(EMBEDDING_OPTIONS), None)
-    if "embed_model" not in streamlit.session_state:
-        _ep=streamlit.session_state["embed_provider"]
-        _eo = EMBEDDING_OPTIONS.get(_ep, []) if _ep else []
-        streamlit.session_state["embed_model"] = _eo[0] if _eo else ""
-    if "rerank_provider" not in streamlit.session_state:
-        streamlit.session_state["rerank_provider"]=next(iter(RERANK_OPTIONS), None)
-    if "rerank_model" not in streamlit.session_state:
-        _rp = streamlit.session_state["rerank_provider"]
-        _ro = RERANK_OPTIONS.get(_rp, []) if _rp else []
-        streamlit.session_state["rerank_model"] = _ro[0] if _ro else ""
-
     streamlit.title("📚 个人知识库问答 Agent")
     streamlit.caption(f"🆔 当前会话:`{streamlit.session_state.thread_id}`| 支持多轮追问，知识库无法回答时自动网络搜索")
 

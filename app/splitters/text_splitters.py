@@ -135,10 +135,3 @@ old"'
     )
 ]
 """
-#sub_chunks将md_chunks里的page_content进一步切分，metadata是一样的
-
-if __name__ == '__main__':
-    from app.loaders.markdown_loader import MarkdownLoader
-    ml=MarkdownLoader()
-    documents=ml.load("../loaders/Test/test.md")
-    splitted_documents=split_markdown(documents)

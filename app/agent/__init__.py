@@ -20,7 +20,6 @@ from app.agent.graph import (
     build_agent,
     run_agent,
     get_memory_saver,
-    decide_to_search,
     reset_memory,
 )
 
@@ -29,7 +28,6 @@ __all__ = [
     "build_agent",
     "run_agent",
     "get_memory_saver",
-    "decide_to_search",
     "reset_memory",
     "retrieve_node",
     "grade_node",

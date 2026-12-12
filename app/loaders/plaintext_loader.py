@@ -1,14 +1,6 @@
 """
-Markdown 文档加载器
-
-职责：加载 Markdown 文件，使用 TextLoader 读取纯文本内容。
-
-设计说明：
-    原计划使用 UnstructuredMarkdownLoader，但它依赖 unstructured + markdown 包，
-    且 unstructured 在 Windows 上安装复杂。考虑到 Markdown 本质是纯文本，
-    且切分阶段会由 split_markdown 按标题切分，加载阶段用 TextLoader 即可。
-
-依赖：无（使用 Python 标准库 + langchain_community.TextLoader）
+PlainText 文档加载器
+职责：加载 Markdown 文件与txt，使用 TextLoader 读取纯文本内容。
 """
 import os.path
 from typing import List
@@ -19,7 +11,7 @@ from langchain_core.documents import Document
 from app.loaders.base_loader import BaseLoader
 
 
-class MarkdownLoader(BaseLoader):
+class PlainTextLoader(BaseLoader):
     """Markdown 文档加载器（基于 TextLoader）"""
 
     def load(self,file_path:str) ->List[Document]:

@@ -11,18 +11,17 @@ from langchain_core.documents import Document
 
 from app.loaders.base_loader import BaseLoader
 from app.loaders.pdf_loader import PDFLoader
-from app.loaders.markdown_loader import MarkdownLoader
-from app.loaders.text_loader import TextLoaderWrapper
+from app.loaders.plaintext_loader import PlainTextLoader
 from app.loaders.web_loader import WebLoader
 
 
 # 文件扩展名到加载器的映射表
 _EXTENSION_MAP = {
     ".pdf": PDFLoader,
-    ".md": MarkdownLoader,
-    ".markdown": MarkdownLoader,
-    ".txt": TextLoaderWrapper,
-    ".text": TextLoaderWrapper,
+    ".md": PlainTextLoader,
+    ".markdown": PlainTextLoader,
+    ".txt": PlainTextLoader,
+    ".text": PlainTextLoader
 }
 
 

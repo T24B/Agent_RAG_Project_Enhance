@@ -9,16 +9,14 @@
 
 from app.loaders.base_loader import BaseLoader
 from app.loaders.pdf_loader import PDFLoader
-from app.loaders.markdown_loader import MarkdownLoader
-from app.loaders.text_loader import TextLoaderWrapper
+from app.loaders.plaintext_loader import PlainTextLoader
 from app.loaders.web_loader import WebLoader
 from app.loaders.loader_factory import get_loader, load_document
 
 __all__ = [
     "BaseLoader",
     "PDFLoader",
-    "MarkdownLoader",
-    "TextLoaderWrapper",
+    "PlainTextLoader",
     "WebLoader",
     "get_loader",
     "load_document",

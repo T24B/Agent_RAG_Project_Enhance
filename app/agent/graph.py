@@ -6,6 +6,7 @@ from langgraph.graph.state import CompiledStateGraph
 
 from app.agent.state import AgentState
 from app.agent.nodes import (
+    list_node,
     judge_node,
     retrieve_node,
     grade_node,
@@ -30,28 +31,12 @@ def get_memory_saver() -> MemorySaver:
          _GLOBAL_MEMORY_SAVER = MemorySaver()
      return _GLOBAL_MEMORY_SAVER
 
-def decide_to_search(state:AgentState)->str:
-    """
-    条件判断函数：根据 need_search 决定下一步走搜索节点还是生成节点
+def decide_route_branch(state:AgentState)->str:
+    route=state.get("route","retrieve")
+    return route if route in ("list","retrieve","search","direct") else "retrieve"
 
-    Args:
-        state: 当前 Agent 状态
-
-    Returns:
-        str: "search"（调用网络搜索兜底）或 "generate"（直接生成回答）
-    """
-    if state.get("need_search",False):
-        return "search"
-    else:
-        return "generate"
-
-def decide_to_retrieve_or_search(state:AgentState)->str:
-    route = state.get("route", "retrieve")
-    if route == "direct":
-        return "direct"
-    if route == "search":
-        return "search"
-    return "retrieve"
+def decide_to_generate_or_search(state:AgentState)->str:
+   return "search" if state.get("need_search",False) else "generate"
 
 def build_agent(checkpointer=None)->CompiledStateGraph:
     """
@@ -67,24 +52,27 @@ def build_agent(checkpointer=None)->CompiledStateGraph:
     workflow=StateGraph(state_schema=AgentState)
 
     workflow.add_node("judge",judge_node)
+    workflow.add_node("list",list_node)
     workflow.add_node("retrieve", retrieve_node)
     workflow.add_node("grade", grade_node)
-    workflow.add_node("generate", generate_node)
     workflow.add_node("search", search_node)
+    workflow.add_node("generate", generate_node)
 
     workflow.set_entry_point("judge")
     workflow.add_conditional_edges(
         "judge",
-        decide_to_retrieve_or_search,
+        decide_route_branch,
         {
+            "list":"list",
             "retrieve":"retrieve",
             "search":"search",
             "direct":"generate"
         })
+    workflow.add_edge("list",END)
     workflow.add_edge("retrieve","grade")
     workflow.add_conditional_edges(
         "grade",
-        decide_to_search,
+        decide_to_generate_or_search,
         {
             "search":"search",
             "generate":"generate"
@@ -97,7 +85,7 @@ def build_agent(checkpointer=None)->CompiledStateGraph:
         checkpointer = get_memory_saver()
 
     app_graph=workflow.compile(checkpointer=checkpointer)
-    logger.info("Agent 状态图构建并编译完成（5 节点: judge/retrieve/grade/search/generate）")
+    logger.info("Agent 状态图构建并编译完成（6 节点: /judge/list/retrieve/grade/search/generate）")
     return app_graph
 
 def run_agent(
@@ -136,7 +124,9 @@ def run_agent(
         "source_type": "",
         "retrieved_context": "",
         "iteration": 0,
-        "route":""
+        "route":"",
+        "list_result":None,
+        "grade_reason":""
     }
 
     config={
@@ -144,9 +134,7 @@ def run_agent(
             "thread_id":thread_id
         }
     }
-
     final_state=agent.invoke(initial_state,config=config)
-
     return final_state
 
 def reset_memory(thread_id:str="default"):

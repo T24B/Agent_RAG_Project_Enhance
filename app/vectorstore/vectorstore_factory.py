@@ -1,14 +1,3 @@
-"""
-向量库工厂模块
-
-职责：封装向量库的创建和基本操作，支持 Chroma 和 Milvus 切换。
-
-使用方式：
-    from app.vectorstore.vectorstore_factory import get_vectorstore, init_vectorstore
-    vs = get_vectorstore()  # 默认 Chroma
-    vs = init_vectorstore(docs, embedding)  # 用文档初始化向量库
-"""
-
 import os
 from typing import List, Optional
 

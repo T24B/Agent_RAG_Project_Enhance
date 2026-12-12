@@ -1,26 +1,10 @@
 """
 网络搜索工具模块
-
-职责：基于 Tavily Search API 提供网络搜索能力，作为知识库无法回答时的兜底方案。
-依赖：tavily-python（Tavily Search API）、langchain-community（TavilySearchResults）
-
-使用方式：
-    from app.tools.search_tool import web_search
-    # 作为 LangChain Tool 调用
-    result = web_search.invoke("2024 年最新 AI 新闻")
-    # 或在 Agent 中作为工具使用
-
-设计说明：
-    - 搜索结果会明确标注"[来自网络]"前缀
-    - 默认返回 top 3 条搜索结果
-    - 需要 TAVILY_API_KEY 环境变量
+对外提供search_web_text(query:str)->str   传入问题，返回搜索出来的结果(str)
 """
 from typing import List
-
 from langchain_core.tools import tool
-
 from app.config.settings import TAVILY_API_KEY
-
 
 def _tavily_search(query:str,max_results:int=3)->List[dict]:
     """
@@ -72,9 +56,12 @@ def format_search_results(query:str,max_results:int=3)->str:
         formatted.append(f"{tag}\n{content}")
     return "\n\n".join(formatted)
 
+#-------------------对外提供的工具----------------
 @tool
-def web_search(query:str)->str:
+def search_web_text(query:str)->str:
     """
+    search_node里使用
+
     在网络搜索信息，作为知识库的兜底方案。
     当知识库中没有相关内容，或用户询问最新信息、时事新闻时，调用此工具。
     返回结果会标注"[来自网络]"，便于区分知识库内容和网络内容。

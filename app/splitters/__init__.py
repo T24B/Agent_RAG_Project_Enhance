@@ -7,12 +7,9 @@
     - DEFAULT_CHUNK_SIZE, DEFAULT_CHUNK_OVERLAP: 默认切分参数
 """
 
-from app.config.settings import DEFAULT_CHUNK_SIZE, DEFAULT_CHUNK_OVERLAP
 from app.splitters.text_splitters import split_text, split_markdown
 
 __all__ = [
     "split_text",
-    "split_markdown",
-    "DEFAULT_CHUNK_SIZE",
-    "DEFAULT_CHUNK_OVERLAP",
+    "split_markdown"
 ]
