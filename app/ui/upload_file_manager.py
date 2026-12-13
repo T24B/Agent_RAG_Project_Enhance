@@ -3,7 +3,7 @@ import streamlit
 from app.config import get_logger
 from app.config.settings import KB_UPLOAD_DIR
 
-from app.services.upload_service import list_upload_files, delete_uploaded_file
+from app.services import list_upload_files, delete_uploaded_file
 
 logger = get_logger("ui.upload_file_manager")
 

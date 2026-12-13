@@ -14,10 +14,18 @@ import time
 
 from app.agent.session_store import save_session
 from app.config.logger import get_logger
-from app.config.settings import EMBEDDING_OPTIONS, RERANK_OPTIONS, GRADE_OPTIONS
+from app.config.settings import EMBEDDING_OPTIONS, RERANK_OPTIONS, set_model_config
 from app.ui.session_manager import render_session_list
 
 logger = get_logger("ui.components")
+
+def on_change():
+    set_model_config(
+        llm_model=streamlit.session_state["llm_model"],
+        llm_provider=streamlit.session_state["llm_provider"],
+        embed_model=streamlit.session_state["embed_model"],
+        embed_provider=streamlit.session_state["embed_provider"]
+    )
 
 def render_source_card(sources:list,source_type:str="knowledge_base"):
     """
@@ -150,6 +158,7 @@ def render_config_panel():
                 options=providers,
                 index=providers.index(cur_provider) if cur_provider in providers else 0,
                 key="llm_provider",
+                on_change=on_change
             )
 
             embed_providers = list(EMBEDDING_OPTIONS.keys())
@@ -161,6 +170,7 @@ def render_config_panel():
                 options=embed_providers,
                 index=embed_providers.index(embed_provider) if embed_provider in embed_providers else 0,
                 key="embed_provider",
+                on_change=on_change
             )
 
             rerank_providers = list(RERANK_OPTIONS.keys())
@@ -172,6 +182,7 @@ def render_config_panel():
                 options=rerank_providers,
                 index=rerank_providers.index(rerank_provider) if rerank_provider in rerank_providers else 0,
                 key="rerank_provider",
+                on_change=on_change
             )
 
         with col2:
@@ -179,22 +190,38 @@ def render_config_panel():
             cur_model=streamlit.session_state["llm_model"]
             if cur_model not in model_opts and model_opts:
                 cur_model=model_opts[0]
-            streamlit.selectbox("LLM模型",options=model_opts,index=model_opts.index(cur_model) if cur_model in model_opts else 0,key="llm_model")
+            streamlit.selectbox(
+                "LLM模型",
+                options=model_opts,
+                index=model_opts.index(cur_model) if cur_model in model_opts else 0,
+                key="llm_model",
+                on_change=on_change
+            )
 
             embed_opts=EMBEDDING_OPTIONS.get(embed_provider,[]) if embed_provider else []
             cur_embed=streamlit.session_state["embed_model"]
             if cur_embed not in embed_opts and embed_opts:
                 cur_embed=embed_opts[0]
-            streamlit.selectbox("Embedding模型",options=embed_opts,index=embed_opts.index(cur_embed) if cur_embed in embed_opts else 0,key="embed_model")
+            streamlit.selectbox(
+                "Embedding模型",
+                options=embed_opts,
+                index=embed_opts.index(cur_embed) if cur_embed in embed_opts else 0,
+                key="embed_model",
+                on_change=on_change
+            )
 
             rerank_opts = RERANK_OPTIONS.get(rerank_provider, []) if rerank_provider else []
             cur_rerank = streamlit.session_state["rerank_model"]
             if cur_rerank not in rerank_opts and rerank_opts:
                 cur_rerank = rerank_opts[0]
-            streamlit.selectbox("Rerank 模型",options=rerank_opts if rerank_opts else [cur_rerank],index=(rerank_opts.index(cur_rerank) if cur_rerank in rerank_opts else 0),key="rerank_model")
+            streamlit.selectbox(
+                "Rerank 模型",
+                options=rerank_opts if rerank_opts else [cur_rerank],
+                index=(rerank_opts.index(cur_rerank) if cur_rerank in rerank_opts else 0),
+                key="rerank_model",
+                on_change=on_change
+            )
 
-        cur_grade_mode=streamlit.session_state["grade_mode"]
-        streamlit.selectbox("评分规则",options=GRADE_OPTIONS,index=GRADE_OPTIONS.index(cur_grade_mode) if cur_grade_mode else 0,key="grade_mode")
     except Exception as e:
         streamlit.warning(f"配置读取失败: {e}")
         logger.error(f"配置读取失败: {e}")

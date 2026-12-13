@@ -17,10 +17,10 @@
 import time
 import streamlit
 from app.agent import run_agent
-from app.agent.memory import get_chat_history
-from app.agent.session_store import save_session
+from app.agent.session_store import save_session, load_session
 from app.config import get_logger
-from app.config.settings import MODEL_OPTIONS, EMBEDDING_OPTIONS, RERANK_OPTIONS, GRADE_MODE
+from app.config.settings import MODEL_OPTIONS, EMBEDDING_OPTIONS, RERANK_OPTIONS, get_llm, get_embedding, \
+    set_model_config
 from app.ui.components import render_config_panel, render_source_card, render_session_panel
 from app.ui.kb_manager import render_kb_manager
 
@@ -50,8 +50,7 @@ def _init_session_state():
         _rp = streamlit.session_state["rerank_provider"]
         _ro = RERANK_OPTIONS.get(_rp, []) if _rp else []
         streamlit.session_state["rerank_model"] = _ro[0] if _ro else ""
-    if "grade_mode" not in streamlit.session_state:
-        streamlit.session_state["grade_mode"] = GRADE_MODE
+    set_model_config(llm_model=streamlit.session_state["llm_model"],llm_provider=streamlit.session_state["llm_provider"],embed_model=streamlit.session_state["embed_model"],embed_provider=streamlit.session_state["embed_provider"])
 
 @streamlit.cache_resource(show_spinner="🔄 正在初始化 Agent...")
 def _get_agent():
@@ -68,16 +67,6 @@ def _get_agent():
     return build_agent()
 
 def render_chat():
-    """
-    包含：
-    - 页面标题与说明
-    - 对话历史展示（含来源卡片）
-    - 用户输入框
-    - Agent
-    响应处理（带
-    spinner）
-    - 来源类型标识（知识库 / 网络）
-    """
     _init_session_state()
     streamlit.set_page_config(
         layout="wide",
@@ -125,9 +114,13 @@ def render_chat():
                 start_time=time.time()
                 try:
                     agent=_get_agent()
-                    from app.agent.graph import build_agent
-                    chat_history=get_chat_history(streamlit.session_state["thread_id"])
-                    result=run_agent(agent,question=prompt,thread_id=streamlit.session_state.thread_id,chat_history=chat_history)
+                    seed_history=load_session(streamlit.session_state["thread_id"])
+                    result=run_agent(
+                        agent,
+                        question=prompt,
+                        thread_id=streamlit.session_state.thread_id,
+                        seed_history=seed_history,
+                    )
 
                     answer=result.get("answer","(Agent未返回答案)")
                     sources=result.get("sources",[])

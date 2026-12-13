@@ -1,75 +1,29 @@
 """
-网络搜索工具模块
-对外提供search_web_text(query:str)->str   传入问题，返回搜索出来的结果(str)
+网络搜索工具模块：给模型用的兜底能力，返回值必须自带来源 URL。
+
+两种用法各归其位：
+  - 车道 B（确定性）的 search_node 直接调 search_and_format()，不碰工具对象
+  - 车道 D（自主）由模型通过 bind_tools + ToolNode 调 search_web 工具
 """
-from typing import List
 from langchain_core.tools import tool
-from app.config.settings import TAVILY_API_KEY
+from app.config.logger import get_logger
+from app.services import search_and_format
 
-def _tavily_search(query:str,max_results:int=3)->List[dict]:
+logger = get_logger("tools.search_tool")
+
+
+# ========================= 对外工具（车道 D 用） =========================
+
+@tool(response_format="content_and_artifact")
+def search_web(query: str, max_results: int = 3):
+    """联网搜索实时信息（新闻、天气、股价、赛事、当前事件等），返回带 [来自网络] 标注与 URL 的结果。
+
+    何时用：知识库无法回答，或问题明显需要最新外部信息。
+    何时不用：用户自己资料里的内容（用 search_kb）、纯常识或算术（直接回答）。
     """
-    底层 Tavily 搜索函数（非 @tool，供节点直接调用）
+    try:
+        max_results = max(1, min(int(max_results or 3), 10))
+    except (TypeError, ValueError):
+        max_results = 3
 
-    Args:
-        query: 搜索查询语句
-        max_results: 返回的最大结果数，默认 3
-
-    Returns:
-        List[dict]: 搜索结果列表，每个 dict 包含 'title'、'url'、'content' 、'score' 字段
-
-    Raises:
-        RuntimeError: 当 TAVILY_API_KEY 未配置或搜索失败时抛出
-    """
-    if not TAVILY_API_KEY:
-        raise RuntimeError("TAVILY_API_KEY 未配置，无法调用网络搜索，请检查.env文件")
-    from langchain_community.tools.tavily_search import TavilySearchResults
-    search=TavilySearchResults(api_key=TAVILY_API_KEY,max_results=max_results)
-    results=search.invoke(query)
-    return results
-
-def format_search_results(query:str,max_results:int=3)->str:
-    """
-    执行网络搜索并格式化结果（标注"来自网络"）
-
-    Args:
-        query: 搜索查询语句
-        max_results: 返回的最大结果数
-
-    Returns:
-        str: 格式化后的搜索结果文本，每条结果标注 [来自网络] + 来源 URL
-    """
-    results=_tavily_search(query,max_results)
-    if not results:
-        return "(网络搜索未返回结果)"
-    formatted=[]
-    for i,item in enumerate(results,start=1):
-        url=item.get("url","")
-        content=item.get("content","").strip()
-        title=item.get("title","")
-
-        tag=f"[来自网络{i}"
-        if title:
-            tag+=f" | {title}"
-        if url:
-            tag+=f" | {url}"
-        tag+="]"
-        formatted.append(f"{tag}\n{content}")
-    return "\n\n".join(formatted)
-
-#-------------------对外提供的工具----------------
-@tool
-def search_web_text(query:str)->str:
-    """
-    search_node里使用
-
-    在网络搜索信息，作为知识库的兜底方案。
-    当知识库中没有相关内容，或用户询问最新信息、时事新闻时，调用此工具。
-    返回结果会标注"[来自网络]"，便于区分知识库内容和网络内容。
-
-    Args:
-        query: 搜索查询语句
-
-    Returns:
-        str: 搜索到的网络内容（每条结果标注 [来自网络] + 来源 URL）
-    """
-    return format_search_results(query,max_results=3)
+    return search_and_format(query, max_results)

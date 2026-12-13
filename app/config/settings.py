@@ -13,10 +13,10 @@ import os
 from pathlib import Path
 from typing import Optional
 
-import streamlit
 from dotenv import load_dotenv
 from langchain_core.embeddings import Embeddings
 from langchain_core.language_models import BaseChatModel
+from langchain_openai import ChatOpenAI, OpenAIEmbeddings
 from pydantic import SecretStr
 
 # ========================================
@@ -67,10 +67,12 @@ DEFAULT_TOP_K: int = 5           # 向量检索返回的 chunk 数量
 DEFAULT_CHUNK_SIZE: int = 500    # 文本切分 chunk 大小
 DEFAULT_CHUNK_OVERLAP: int = 50  # 文本切分重叠字符数
 
-GRADE_OPTIONS=["llm","rule"]
-GRADE_MODE = "llm"
+# 默认检索策略：vector / hybrid / rerank / full
+# hybrid = 语义 + BM25 关键词融合，召回最好，作为默认；
+# 如果觉得每次检索偏慢（BM25 每次都要重建索引），改成 "vector"。
+DEFAULT_RETRIEVE_STRATEGY = "hybrid"
+
 DEFAULT_COLLECTION = "knowledge_base"
-DEFAULT_RETRIEVE_TOP_K = 5
 
 LLM_MAX_RETRIES = 4       # 最大重试次数
 LLM_RETRY_INTERVAL = 8    # 每次重试间隔（秒）
@@ -78,27 +80,31 @@ LLM_RETRY_INTERVAL = 8    # 每次重试间隔（秒）
 # 日志保留天数（超过自动清理）
 LOG_KEEP_DAYS = 1
 
-def get_llm(temperature:Optional[float]=None)->BaseChatModel:
-    """
-    获取 LLM 实例的工厂函数
+_LLM_CACHE:dict[tuple,BaseChatModel]={}
+_EMBED_CACHE:dict[tuple,Embeddings]={}
 
+# settings.py，_current 初始化时直接用选项字典的首项播种
+_current={
+    "llm_provider": None,
+    "llm_model":    None,
+    "embed_provider": None,
+    "embed_model":    None,
+}
 
-    Returns:
-        BaseChatModel: LangChain 对话模型实例
+def set_model_config(*,llm_provider=None,llm_model=None,embed_provider=None,embed_model=None):
+    for k,v in dict(llm_provider=llm_provider,llm_model=llm_model,embed_provider=embed_provider,embed_model=embed_model).items():
+        if v is not None:
+            _current[k]=v
 
-    Raises:
-        ValueError: 当 provider 不支持或缺少 API Key 时抛出
-    """
-    from langchain_openai import ChatOpenAI
-    provider=streamlit.session_state["llm_provider"]
+def _build_llm(provider,model,temp):
     if provider=='dashscope':
         if not DASHSCOPE_API_KEY:
             raise ValueError("DASHSCOPE_API_KEY未配置，请检查.env文件")
         return ChatOpenAI(
             api_key=SecretStr(DASHSCOPE_API_KEY),
             base_url=DASHSCOPE_BASE_URL,
-            model=streamlit.session_state["llm_model"],
-            temperature=temperature or 0.7,
+            model=model,
+            temperature=temp,
             # 自动重试 429 错误：DashScope qwen3.5-plus 有 limit_burst_rate 限制
             # 详见 bug_docs/BUG-002_dashscope_rate_limit_429.md
             max_retries=3,
@@ -108,8 +114,8 @@ def get_llm(temperature:Optional[float]=None)->BaseChatModel:
         from langchain_ollama import ChatOllama
         return ChatOllama(
             base_url=OLLAMA_BASE_URL,
-            model=streamlit.session_state["llm_model"],
-            temperature=temperature or 0.7
+            model=model,
+            temperature=temp
         )
     elif provider=="deepseek":
         if not DEEPSEEK_API_KEY:
@@ -117,8 +123,8 @@ def get_llm(temperature:Optional[float]=None)->BaseChatModel:
         return ChatOpenAI(
             api_key=SecretStr(DEEPSEEK_API_KEY),
             base_url=DEEPSEEK_BASE_URL,
-            model=streamlit.session_state["llm_model"],
-            temperature=temperature or 0.7,
+            model=model,
+            temperature=temp,
             max_retries=3,
             timeout=120,
         )
@@ -128,33 +134,39 @@ def get_llm(temperature:Optional[float]=None)->BaseChatModel:
         return ChatOpenAI(
             api_key=SecretStr(OPENROUTER_API_KEY),
             base_url=OPENROUTER_BASE_URL,
-            model=streamlit.session_state["llm_model"],
-            temperature=temperature or 0.7,
+            model=model,
+            temperature=temp,
             max_retries=3,
             timeout=120,
         )
     else:
         raise ValueError(f"不支持的LLM Provider:{provider}")
 
-def get_embedding()->Embeddings:
+def get_llm(llm_model:str="",llm_provider:str|None=None,temperature:Optional[float]=None)->BaseChatModel:
     """
-    获取 Embedding 实例的工厂函数
-
+    获取 LLM 实例的工厂函数
     Returns:
-        Embeddings: LangChain Embedding 实例
+        BaseChatModel: LangChain 对话模型实例
 
     Raises:
         ValueError: 当 provider 不支持或缺少 API Key 时抛出
     """
-    from langchain_openai import OpenAIEmbeddings
-    provider=streamlit.session_state["embed_provider"]
+    provider=llm_provider or _current["llm_provider"]
+    model=llm_model or _current["llm_model"]
+    temp=0.7 if temperature is None else temperature
+    key=(provider,model,temp)
+    if key not in _LLM_CACHE:
+        _LLM_CACHE[key]=_build_llm(provider,model,temp)
+    return _LLM_CACHE[key]
+
+def _build_embedding(provider,model):
     if provider == "dashscope":
         if not DASHSCOPE_API_KEY:
             raise ValueError("DASHSCOPE_API_KEY 未配置，请检查 .env 文件")
         return OpenAIEmbeddings(
             api_key=SecretStr(DASHSCOPE_API_KEY),
             base_url=DASHSCOPE_BASE_URL,
-            model=streamlit.session_state["embed_model"],
+            model=model,
             # 禁用 tiktoken 分词：DashScope 兼容模式只接受字符串输入，
             # 而 OpenAIEmbeddings 默认会用 tiktoken 分词后发送 token 列表，导致 400 错误
             # 也可直接使用DashscopeEmbeddings
@@ -164,13 +176,30 @@ def get_embedding()->Embeddings:
         from langchain_ollama import OllamaEmbeddings
         return OllamaEmbeddings(
             base_url=OLLAMA_BASE_URL,
-            model=streamlit.session_state["embed_model"]
+            model=model
         )
     elif provider == "openrouter":
         return OpenAIEmbeddings(
             api_key=SecretStr(OPENROUTER_API_KEY),
             base_url=OPENROUTER_BASE_URL,
-            model=streamlit.session_state["embed_model"],
+            model=model,
         )
     else:
         raise ValueError(f"不支持的 Embedding provider: {provider}")
+
+def get_embedding(embed_model:str="",embed_provider:str|None=None)->Embeddings:
+    """
+    获取 Embedding 实例的工厂函数
+
+    Returns:
+        Embeddings: LangChain Embedding 实例
+
+    Raises:
+        ValueError: 当 provider 不支持或缺少 API Key 时抛出
+    """
+    provider=embed_provider or _current["embed_provider"]
+    model=embed_model or _current["embed_model"]
+    key=(provider,model)
+    if key not in _EMBED_CACHE:
+        _EMBED_CACHE[key]=_build_embedding(provider,model)
+    return _EMBED_CACHE[key]

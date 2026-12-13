@@ -6,10 +6,10 @@ from typing import List
 import streamlit as st
 from streamlit.runtime.uploaded_file_manager import UploadedFile
 from app.config.logger import get_logger
-from app.services.kb_catalog import get_kb_stats
-from app.services.kb_service import SUPPORTED_EXTENSIONS, delete_document_by_source, \
+from app.services import get_kb_stats
+from app.services import SUPPORTED_EXTENSIONS, delete_document_by_source, \
     import_selected_files, rebuild_index
-from app.services.upload_service import save_upload_file, delete_uploaded_file, list_upload_files
+from app.services import save_upload_file, delete_uploaded_file, list_upload_files
 from app.ui.upload_file_manager import render_upload_file_manager
 
 logger=get_logger("ui.kb_manager")

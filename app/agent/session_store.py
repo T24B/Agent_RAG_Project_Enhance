@@ -8,6 +8,7 @@ SESSION_DIR=os.path.join(PROJECT_ROOT,"data","sessions")
 os.makedirs(SESSION_DIR,exist_ok=True)
 
 def _make_title(messages: List[Dict]) -> str:
+    """使用第一条用户消息的前24个字符当作当前会话的title"""
     for message in messages:
         if message.get("role")=="user" and message.get("content"):
             text=message["content"].strip().replace("\n"," ")
@@ -15,6 +16,7 @@ def _make_title(messages: List[Dict]) -> str:
     return "未命名会话"
 
 def _path(thread_id:str)->str:
+    """返回当前会话的存储路径"""
     return os.path.join(SESSION_DIR,f"{thread_id}.json")
 
 def save_session(thread_id:str,messages:List[Dict]):

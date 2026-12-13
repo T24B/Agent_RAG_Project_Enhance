@@ -4,7 +4,7 @@ from streamlit.runtime.uploaded_file_manager import UploadedFile
 
 from app.config import get_logger
 from app.config.settings import KB_UPLOAD_DIR
-from app.services.kb_catalog import get_kb_source_names
+from app.services import get_kb_source_names
 
 logger=get_logger("services.upload_service")
 
@@ -13,13 +13,6 @@ def ensure_upload_dir():
     """确保上传目录存在"""
     if not os.path.exists(KB_UPLOAD_DIR):
         os.makedirs(KB_UPLOAD_DIR)
-
-def delete_uploaded_file(source_name):
-    """删除 uploads 目录中对应的源文件（如果存在）"""
-    file_path=os.path.join(KB_UPLOAD_DIR,source_name)
-    if os.path.exists(file_path):
-        os.remove(file_path)
-        logger.info(f"已删除 uploads 源文件: {source_name}")
 
 #将上传的文件保存到本地返回./data/uploads/1.md   ./data/uploads/2.pdf
 def save_upload_file(uploaded_file:UploadedFile)->str:
@@ -68,3 +61,10 @@ def list_upload_files():
                 "in_kb":fname in kb_source_names
             })
     return files
+
+def delete_uploaded_file(source_name):
+    """删除 uploads 目录中对应的源文件（如果存在）"""
+    file_path=os.path.join(KB_UPLOAD_DIR,source_name)
+    if os.path.exists(file_path):
+        os.remove(file_path)
+        logger.info(f"已删除 uploads 源文件: {source_name}")
