@@ -1,0 +1,21 @@
+# Agent RAG 后端镜像（FastAPI）
+# 构建：docker build -f Dockerfile.backend -t agent-rag-backend .
+FROM python:3.11-slim
+
+ENV PYTHONUNBUFFERED=1 \
+    PYTHONDONTWRITEBYTECODE=1 \
+    PIP_NO_CACHE_DIR=1
+
+WORKDIR /app
+
+COPY requirements.txt ./
+RUN pip install --no-cache-dir -r requirements.txt
+
+COPY app ./app
+COPY main.py ./
+
+# 运行时数据（向量库/上传/会话/日志）走 volume 挂载，见 docker-compose.yml
+RUN mkdir -p data/uploads data/vector_db data/sessions data/logs
+
+EXPOSE 8000
+CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]
